@@ -1,0 +1,37 @@
+#!/bin/bash
+# uz801-modem-fw - installs the factory modem firmware of THIS stick from a copy of its "modem" partition.
+#
+#   sudo uz801-modem-fw /path/to/modem.img
+#
+# When: the modem stays "offline" (mmcli: state failed / QMI DeviceNotReady) because the firmware
+# in /lib/firmware comes from a different stick version than its NV/EFS data. modem.img is an image of the
+# factory "modem" partition, read from the same stick before OpenStick was installed.
+# The previous files go to /var/lib/uz801-modem-fw/backup-<date>/ (with undo.sh).
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+IMG=${1:?give the path to modem.img}
+[ -s "$IMG" ] || { echo "no file $IMG" >&2; exit 1; }
+
+MNT=$(mktemp -d)
+trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT"' EXIT
+mount -o ro,loop,noexec,nosuid,nodev -t vfat "$IMG" "$MNT"
+SRC=$MNT/image
+[ -s "$SRC/modem.mdt" ] && [ -s "$SRC/mba.mbn" ] || { echo "image/modem.mdt or image/mba.mbn is missing from the image" >&2; exit 1; }
+REV=$(grep -aohE 'UZ801_[A-Za-z0-9_.]+' "$SRC"/modem.b* 2>/dev/null | head -1 || true)
+REV=${REV:-unknown}
+echo "firmware in the image: $REV"
+
+B=/var/lib/uz801-modem-fw/backup-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$B"
+cd /lib/firmware
+# fresh system without firmware: nothing to keep
+[ ! -e modem.mdt ] || cp -a mba.mbn modem.mdt modem.b* "$B/"
+printf '#!/bin/bash\nset -euo pipefail\ncd /lib/firmware\nrm -f mba.mbn modem.mdt modem.b*\ncp -a %s/mba.mbn %s/modem.mdt %s/modem.b* /lib/firmware/\necho "restored - reboot now: sudo systemctl reboot"\n' "$B" "$B" "$B" > "$B/undo.sh"
+chmod 700 "$B/undo.sh"
+
+rm -f mba.mbn modem.mdt modem.b*
+install -m 0644 -o root -g root "$SRC/mba.mbn" "$SRC/modem.mdt" "$SRC"/modem.b* /lib/firmware/
+sync
+echo "installed. Previous firmware: $B (undo: sudo $B/undo.sh)"
+echo "Reboot now: sudo systemctl reboot"

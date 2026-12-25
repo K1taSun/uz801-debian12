@@ -1,0 +1,10 @@
+# AT ports of the LTE modem and rfkill for "netdev". The QMI port stays with root: two programs
+# reading it directly take each other's answers (uz801-qmi goes through qmi-proxy instead).
+SUBSYSTEM=="wwan", KERNEL=="wwan*at*", GROUP="netdev", MODE="0660"
+# The second AT port is only for uz801-at; ModemManager would take some of the answers.
+SUBSYSTEM=="wwan", KERNEL=="wwan*at1", ENV{ID_MM_PORT_IGNORE}="1"
+KERNEL=="rfkill", GROUP="netdev", MODE="0664"
+# The LTE data link never sleeps: the modem sometimes misses the signal that wakes it, and then LTE stops.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wwan0", DRIVERS=="bam-dmux", ATTR{device/power/control}="on"
+# The kernel starts before the disk is mounted, so it reads the Wi-Fi rules of each country only now ("iw reg set PL").
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", RUN+="/usr/sbin/iw reg reload"

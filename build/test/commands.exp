@@ -1,0 +1,13 @@
+# commands.exp BUNDLE COMMAND... : user session; answers the sudo password, and BUNDLE in the question about programs
+set timeout 3600; set H "Vm-Test-7391-abc"; set W [lindex $argv 0]; set i 0; set asked 0
+spawn ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null user@192.168.200.1
+expect -re {\) Password: $}; sleep 1; send "$H\r"
+expect {
+  -re {\[sudo\][^\n]*: $} { sleep 1; send "$H\r"; exp_continue }
+  -re {Choice \(e\.g\. 1 3\): $} { if {$asked} { send "$W\r" } else { set asked 1; send "\r" }; exp_continue }
+  -re {Network name[^\n]*: $} { send "Test Network 1\r"; exp_continue }
+  -re {(New password|Repeat the password)[^\n]*: $} { send "New-Password-1234\r"; exp_continue }
+  -re {user@openstick[^\n]*\$ $} { incr i; set c [lindex $argv $i]; if {$c ne ""} { set asked 1; send "$c\r"; exp_continue }; send "exit\r"; expect eof }
+  timeout { puts "\nTIMEOUT" }
+  eof {}
+}

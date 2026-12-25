@@ -1,0 +1,23 @@
+#!/bin/bash
+# uz801-cleanup - frees disk space.
+#   uz801-cleanup           apt cache and old, rotated logs
+#   uz801-cleanup backups   removes /var/backups/hardening-2026 (asks for YES)
+# An early release of the image kept private data of the source stick in that directory.
+set -euo pipefail
+case "${1:-}" in ""|backups) ;; *) echo "usage: uz801-cleanup [backups]" >&2; exit 1 ;; esac
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+free_mib() { df -Pm / | awk 'NR==2{print $4}'; }
+before=$(free_mib)
+if [ "${1:-}" = backups ]; then
+    [ -d /var/backups/hardening-2026 ] || { echo "There are no backups - nothing to do."; exit 0; }
+    echo "To be removed: /var/backups/hardening-2026 ($(du -sm /var/backups/hardening-2026 | cut -f1) MiB)"
+    ls -1 /var/backups/hardening-2026
+    echo "This cannot be undone. The hardening-rollback command will stop working."
+    read -r -p "Type YES to remove: " a || a=""
+    [ "$a" = YES ] || { echo "Cancelled - nothing was removed."; exit 1; }
+    rm -rf --one-file-system /var/backups/hardening-2026
+else
+    apt-get clean
+    find /var/log -xdev -type f \( -name '*.gz' -o -name '*.old' -o -name '*.[0-9]' \) -delete
+fi
+echo "Freed $(( $(free_mib) - before )) MiB, free: $(free_mib) MiB."

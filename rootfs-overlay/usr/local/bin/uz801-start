@@ -1,0 +1,55 @@
+#!/bin/bash
+# uz801-start - guide after the first login. It can be run again at any time.
+# Every step can be skipped with Enter. If interrupted (Ctrl+C), it shows up again at the next login.
+set -uo pipefail
+[ "$(id -u)" != 0 ] || exec sudo -H -u user "$0" # the key and the welcome marker belong to the user account
+[ "$(id -un)" = user ] || { echo "uz801-start only works on the user account" >&2; exit 1; }
+[ -t 0 ] || { echo "uz801-start needs a terminal" >&2; exit 1; }
+yes_no() { local a; read -r -p "$1 [y/N] " a || return 1; [[ "$a" =~ ^[yY] ]]; }
+
+echo
+echo "=== UZ801: first steps (Enter = skip) ==="
+echo "Installing programs needs the user password (sudo)."
+
+echo; echo "--- 1/5 SSH key ---"
+if [ -s "$HOME/.ssh/authorized_keys" ]; then
+    echo "A key is already added. Another one: uz801-key"
+else
+    uz801-key || true
+fi
+
+echo; echo "--- 2/5 Wi-Fi ---"
+uz801-wifi show || true
+yes_no "Change the Wi-Fi name or password?" && { uz801-wifi change || true; }
+
+echo; echo "--- 3/5 LTE internet ---"
+uz801-lte || true
+yes_no "Change the carrier's APN?" && {
+    read -r -p "APN: " apn || apn=""
+    [ -z "$apn" ] || uz801-lte apn "$apn" || true
+}
+
+echo; echo "--- 4/5 Modem status ---"
+uz801-status || true
+
+rm -f "${HOME:?}/.uz801-welcome"
+cat <<'EOF'
+
+Useful commands:
+  uz801-start           this guide
+  uz801-status          quick modem status
+  uz801-wifi            Wi-Fi name and password (change, channel)
+  uz801-lte             LTE status, APN change
+  uz801-usb             internet from the computer over the USB cable
+  uz801-at, uz801-qmi   commands to the LTE modem
+  uz801-net PROGRAM     any program with full network rights
+  uz801-extras          install the tools that were removed
+  uz801-cleanup         free disk space
+  sudo verify-hardening full security check
+EOF
+
+# last, because installing takes time; after a choice uz801-bundles removes itself
+if command -v uz801-bundles >/dev/null; then
+    echo; echo "--- 5/5 Programs ---"
+    uz801-bundles || true
+fi

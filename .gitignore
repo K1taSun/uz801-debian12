@@ -1,0 +1,11 @@
+# working files of the installer
+work/
+# closed firmware and radio data - never publish
+/firmware/
+*.mbn
+*.mdt
+backup-*/
+# Google programs, downloaded by the user
+/tools/
+# saved network settings of the computer
+internet-over-usb.state.json

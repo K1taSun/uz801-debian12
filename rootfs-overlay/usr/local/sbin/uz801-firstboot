@@ -1,0 +1,99 @@
+#!/bin/bash
+# uz801-firstboot - one-time setup of a freshly installed UZ801 image.
+# Run by uz801-firstboot.service as long as this file exists: /var/lib/uz801-firstboot/pending.
+#  1. SSH key of the person installing, from the kernel command line (uz801.key=TYPE,BASE64)
+#  2. user password: default 1234567890, change forced at the first login (PAM)
+#  3. random Wi-Fi hotspot name and password     -> /home/user/hotspot-password.txt
+#  4. LTE and Wi-Fi firmware from the boot partition (uz801-firmware), one reboot at the end
+#  5. file system grown to the whole partition, swap file /swapfile (256 MiB, reserve behind zram)
+# New SSH host keys are created by regen-ssh-hostkeys.service, a new machine-id by systemd.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+STATE=/var/lib/uz801-firstboot
+LOG=/var/log/uz801-firstboot.log
+U=user
+H=/home/$U
+exec >>"$LOG" 2>&1
+echo "== uz801-firstboot $(date -Is)"
+
+[ -e "$STATE/pending" ] || { echo "no $STATE/pending - nothing to do"; exit 0; }
+id "$U" >/dev/null
+
+rand() { # rand LENGTH CHARS - fails (instead of looping forever) when there is no source of randomness
+    local out="" _
+    [ -r /dev/urandom ] || { echo "ERROR: no /dev/urandom" >&2; return 1; }
+    for _ in 1 2 3 4 5 6 7 8; do
+        out+=$(head -c 512 /dev/urandom | tr -dc "$2")
+        [ "${#out}" -ge "$1" ] && { printf '%s' "${out:0:$1}"; return 0; }
+    done
+    echo "ERROR: too few characters from /dev/urandom" >&2
+    return 1
+}
+
+# 1. SSH key ------------------------------------------------------------------------------
+KEYARG=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^uz801\.key=//p' | tail -1)
+if [ -n "$KEYARG" ]; then
+    KTYPE=${KEYARG%%,*}
+    KBLOB=${KEYARG#*,}
+    case "$KTYPE" in ssh-ed25519|sk-ssh-ed25519@openssh.com) ;; *) KTYPE="" ;; esac
+    if [ -n "$KTYPE" ] && [[ "$KBLOB" =~ ^[A-Za-z0-9+/]+=*$ ]] && [ "${#KBLOB}" -le 400 ] \
+        && ssh-keygen -lf - <<<"$KTYPE $KBLOB" >/dev/null 2>&1; then
+        install -d -m 700 -o "$U" -g "$U" "$H/.ssh"
+        printf '%s %s uz801-install\n' "$KTYPE" "$KBLOB" > "$H/.ssh/authorized_keys"
+        chown "$U:$U" "$H/.ssh/authorized_keys"
+        chmod 600 "$H/.ssh/authorized_keys"
+        echo "SSH key installed ($KTYPE)"
+    else
+        echo "WARNING: invalid uz801.key - key skipped"
+    fi
+else
+    echo "no uz801.key - log in with the default password (change forced) or with a key added later"
+fi
+
+# 3. Wi-Fi hotspot ------------------------------------------------------------------------
+NMF=/etc/NetworkManager/system-connections/hotspot.nmconnection
+if [ -f "$NMF" ]; then
+    SSID="WLAN-$(rand 4 'A-F0-9')" || exit 1
+    PSK=$(rand 20 'A-HJ-NP-Za-km-z2-9') || exit 1
+    sed -i -e "s/^ssid=.*/ssid=$SSID/" -e "s/^psk=.*/psk=$PSK/" "$NMF"
+    grep -q "^ssid=$SSID$" "$NMF" && grep -q "^psk=$PSK$" "$NMF"
+    chmod 600 "$NMF"
+    printf 'Wi-Fi hotspot\nSSID:     %s\nPassword: %s\nModem address on Wi-Fi: 192.168.100.1\n' "$SSID" "$PSK" > "$H/hotspot-password.txt"
+    chown "$U:$U" "$H/hotspot-password.txt"
+    chmod 600 "$H/hotspot-password.txt"
+    unset PSK
+    echo "hotspot: SSID $SSID, new password"
+fi
+
+# 4. firmware ------------------------------------------------------------------------------
+# a failure does not stop the boot: the USB network and SSH work without firmware
+RESTART=0
+if [ -x /usr/local/sbin/uz801-firmware ]; then
+    if /usr/local/sbin/uz801-firmware; then RESTART=1; else echo "WARNING: LTE and Wi-Fi will not work without firmware"; fi
+fi
+
+# 5. disk space: a failure does not stop the first boot
+SRC=$(findmnt -no SOURCE / || true)
+if [ -b "$SRC" ]; then
+    resize2fs "$SRC" || echo "WARNING: the file system was not grown"
+fi
+
+# swap file ----------------------------------------------------------------------------
+# always from scratch: a power cut in the middle leaves an incomplete file
+rm -f /swapfile
+dd if=/dev/zero of=/swapfile bs=1M count=256 status=none
+chmod 600 /swapfile
+mkswap /swapfile >/dev/null
+echo "created /swapfile"
+
+sync # the data must be on disk before the marker disappears
+rm -f "$STATE/pending"
+sync
+echo "== done"
+if [ "$RESTART" = 1 ]; then
+    # the LTE and Wi-Fi drivers may have looked for the firmware before it was there
+    systemctl --no-block reboot
+    sleep 60 # holds back the services that wait for the end of the first boot
+fi

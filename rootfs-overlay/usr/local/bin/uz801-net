@@ -1,0 +1,8 @@
+#!/bin/bash
+# uz801-net PROGRAM [OPTIONS] - runs any program with full network rights and without root:
+# raw packets, interfaces, routes, ports below 1024. Example: uz801-net python3 -m http.server 80
+set -euo pipefail
+[ $# -gt 0 ] || { echo "usage: uz801-net PROGRAM [OPTIONS]" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || exec "$@"
+grep -q '^CapInh:.*[1-9a-f]' /proc/self/status || { echo "no network rights in this session - log in again over SSH as user" >&2; exit 1; }
+exec setpriv --ambient-caps=+net_admin,+net_raw,+net_bind_service "$@"

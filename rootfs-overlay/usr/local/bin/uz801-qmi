@@ -1,0 +1,14 @@
+#!/bin/bash
+# uz801-qmi - QMI commands to the LTE modem, next to a running ModemManager (through qmi-proxy).
+#   uz801-qmi --nas-get-signal-strength
+#   uz801-qmi --help-nas          commands of one service (dms, nas, wds, wms, uim, loc...)
+# Commands that write settings can break the modem.
+set -euo pipefail
+[ $# -gt 0 ] || { echo "usage: uz801-qmi --SERVICE-COMMAND[=VALUE]   list: uz801-qmi --help-nas" >&2; exit 1; }
+# runs as root without a password: no other device, no files (--pdc-*)
+for a in "$@"; do
+    [[ "$a" =~ ^--(help-)?(dms|nas|wds|wms|uim|loc|wda|voice|dsd|sar|gas|gms|pbm|qos|dpm|ims|imsa|imsp)(-[a-z0-9-]+)?(=.*)?$ ]] \
+        || { echo "option not allowed here: $a" >&2; exit 1; }
+done
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+exec timeout 60 qmicli -p -d /dev/wwan0qmi0 "$@"

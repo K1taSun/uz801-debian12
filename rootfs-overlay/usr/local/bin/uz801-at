@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -I
+"""uz801-at 'AT COMMAND' - sends one AT command to the LTE modem and prints the answer.
+Example: uz801-at AT+CSQ    another port: UZ801_AT_PORT=/dev/wwan0at0 (shared with ModemManager)
+Commands that write settings can break the modem."""
+import fcntl
+import os
+import re
+import select
+import sys
+import time
+
+if len(sys.argv) != 2 or not re.fullmatch(r'[Aa][Tt][ -~]*', sys.argv[1]):
+    sys.exit(__doc__)
+port = os.environ.get('UZ801_AT_PORT', '/dev/wwan0at1')
+try:
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+except OSError as e:
+    sys.exit(f'{port}: {e.strerror}')
+fcntl.flock(fd, fcntl.LOCK_EX)  # a second uz801-at waits for its turn
+
+
+def read():
+    try:
+        return os.read(fd, 4096)
+    except BlockingIOError:  # another program was faster
+        return b''
+
+
+while select.select([fd], [], [], 0)[0] and read():  # old messages
+    pass
+# sent only once: a repeated command could send a second SMS
+os.write(fd, sys.argv[1].encode() + b'\r')
+out, end = b'', time.monotonic() + 15
+while time.monotonic() < end:
+    if select.select([fd], [], [], 0.5)[0]:
+        out += read()
+        m = re.search(rb'^(OK|ERROR|NO CARRIER|\+CM[ES] ERROR:.*)\r?\n', out, re.M)
+        if m:
+            print(out.decode(errors='replace').replace('\r', '').strip())
+            sys.exit(m[1] != b'OK')
+sys.exit((out.decode(errors='replace') + '\nno answer in 15 s').strip())

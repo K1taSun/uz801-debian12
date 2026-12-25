@@ -1,0 +1,11 @@
+// Members of "netdev" manage LTE and Wi-Fi without a password (NetworkManager, ModemManager).
+// Of the services they may only restart the network ones.
+polkit.addRule(function(action, subject) {
+    if (!subject.isInGroup("netdev")) return polkit.Result.NOT_HANDLED;
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+        action.id.indexOf("org.freedesktop.ModemManager1.") === 0) return polkit.Result.YES;
+    if (action.id === "org.freedesktop.systemd1.manage-units" && action.lookup("verb") === "restart" &&
+        ["NetworkManager", "ModemManager", "wpa_supplicant", "dnsmasq", "stubby"].indexOf(
+            String(action.lookup("unit")).replace(/\.service$/, "")) !== -1) return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

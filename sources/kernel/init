@@ -1,0 +1,41 @@
+#!/bin/busybox sh
+# UZ801 rescue: restores the /lib -> usr/lib symlink on the rootfs (replaced by tar) and boots the system.
+/bin/busybox mkdir -p /proc /sys /dev /root /bin
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+L=/rescue.log
+echo "rescue start $(cat /proc/uptime)" > $L
+i=0; while [ ! -b /dev/mmcblk0p14 ] && [ $i -lt 40 ]; do sleep 1; i=$((i+1)); done
+mount -t ext4 -o rw /dev/mmcblk0p14 /root >> $L 2>&1 || { echo "mount failed" >> $L; cat $L > /dev/kmsg; exec sh; }
+cd /root
+if [ -f etc/debian_version ] && [ -d usr/lib/aarch64-linux-gnu ]; then
+  if [ -d lib ] && [ ! -L lib ]; then
+    echo "lib is a directory - repairing" >> $L
+    find lib -maxdepth 3 >> $L
+    mkdir -p usr/lib/modules
+    for d in lib/modules/*; do
+      [ -e "$d" ] || continue
+      n=$(basename "$d")
+      if [ -e "usr/lib/modules/$n" ]; then echo "skipping $n (already in usr/lib/modules)" >> $L
+      else mv "$d" usr/lib/modules/ && echo "moved modules/$n" >> $L; fi
+    done
+    # nothing is deleted: the rest (if any) stays in lib.rescue-backup
+    mv lib lib.rescue-backup
+    ln -s usr/lib lib
+    echo "repaired: $(ls -ld lib)" >> $L
+  else
+    echo "lib is fine: $(ls -ld lib)" >> $L
+  fi
+else
+  echo "this does not look like a Debian rootfs - changing nothing" >> $L
+fi
+mkdir -p var/log/hardening-2026
+cat $L >> var/log/hardening-2026/rescue.log
+sync
+cd /
+cat $L > /dev/kmsg
+umount /proc /sys 2>/dev/null
+exec switch_root /root /sbin/init

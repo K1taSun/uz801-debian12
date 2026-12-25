@@ -1,0 +1,16 @@
+# /etc/systemd/system/msm8916-opt.service - hardening-2026
+# MSM8916 tuning: IRQ affinity, RPS/RFS/XPS, TX queues, swap.
+# Interfaces that appear later (wwan0 after LTE connects) are handled by
+# the NetworkManager dispatcher script 90-msm8916-opt.
+[Unit]
+Description=MSM8916 network/IRQ/memory tuning (hardening-2026)
+After=systemd-udev-settle.service sys-subsystem-net-devices-usb0.device
+Wants=sys-subsystem-net-devices-usb0.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/hardening-2026/msm8916-opt.sh boot
+
+[Install]
+WantedBy=multi-user.target

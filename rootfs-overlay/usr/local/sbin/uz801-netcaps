@@ -1,0 +1,12 @@
+#!/bin/bash
+# uz801-netcaps - network tools without sudo for the "netdev" group. Run by apt after every change.
+# Flag "i": the capability works only in a session that got it from /etc/security/capability.conf,
+# so other accounts gain nothing.
+set -uo pipefail
+C=cap_net_bind_service,cap_net_admin,cap_net_raw+ei
+command -v setcap >/dev/null || exit 0
+for x in ip iw tc bridge iptables-legacy iptables-nft ethtool conntrack wg tcpdump dumpcap nmap arp-scan iftop traceroute setpriv; do
+    f=$(command -v "$x") && f=$(readlink -f "$f") && [ -f "$f" ] || continue
+    setcap -q -v "$C" "$f" >/dev/null 2>&1 || setcap "$C" "$f" || echo "uz801-netcaps: $f skipped" >&2
+done
+exit 0

@@ -1,0 +1,9 @@
+// hardening-2026 (2026-12-14): safe automatic updates on the UZ801
+// No automatic reboot (modem/hotspot) and no autoremove (it once removed logrotate).
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::MinimalSteps "true";
+Unattended-Upgrade::SyslogEnable "true";
+Dpkg::Options { "--force-confold"; };

@@ -1,0 +1,13 @@
+#!/bin/sh
+# /etc/NetworkManager/dispatcher.d/90-msm8916-opt - hardening-2026
+# Applies RPS/queue settings when an interface comes up (e.g. wwan0 after LTE connects).
+IFACE="${1:-}"
+ACTION="${2:-}"
+case "$ACTION" in
+  up|dhcp4-change|connectivity-change) ;;
+  *) exit 0 ;;
+esac
+case "$IFACE" in
+  usb0|wlan0|wwan*) exec /usr/local/lib/hardening-2026/msm8916-opt.sh iface "$IFACE" ;;
+esac
+exit 0

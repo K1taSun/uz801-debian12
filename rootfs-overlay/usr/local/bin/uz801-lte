@@ -1,0 +1,45 @@
+#!/bin/bash
+# uz801-lte - LTE status and APN change.
+#   uz801-lte             status and a hint what to do
+#   uz801-lte apn NAME    change the APN and reconnect
+#   uz801-lte restart     disconnect and connect again
+set -euo pipefail
+export LC_ALL=C
+
+status() {
+    local m s sim reason
+    m=$(mmcli -m any -K 2>/dev/null || true)
+    field() { sed -n "s/^$1 *: *//p" <<<"$m" | head -1; }
+    [ -n "$m" ] || { echo "Modem not visible. After boot wait 2-3 minutes."; return 1; }
+    s=$(field 'modem\.generic\.state')
+    reason=$(field 'modem\.generic\.state-failed-reason')
+    sim=$(field 'modem\.generic\.unlock-required')
+    echo "State:    $s"
+    echo "Operator: $(field 'modem\.3gpp\.operator-name')"
+    echo "Signal:   $(field 'modem\.generic\.signal-quality\.value')%"
+    echo "APN:      $(nmcli -g gsm.apn connection show lte 2>/dev/null || true)"
+    case "$s:$reason:$sim" in
+        connected:*) echo "LTE works." ;;
+        *sim-missing*) echo "No SIM card. Unplug the modem, push the mini-SIM card fully in and plug it back in." ;;
+        locked:*|*:sim-pin|*:sim-puk) echo "The SIM card has a PIN or PUK enabled. Turn it off in a phone and insert the card again." ;;
+        failed:*) echo "The modem did not start ($reason). See README.md, 'Modem offline'" ;;
+        registered:*|enabled:*) echo "The modem works, but there is no internet. Check the APN: uz801-lte apn NAME" ;;
+        *) echo "The modem is still connecting. Try again in a minute." ;;
+    esac
+}
+
+connect() {
+    if nmcli -w 60 connection up lte >/dev/null; then echo "Connected."
+    else echo "Could not connect." >&2; status || true; return 1; fi
+}
+
+case "${1:-status}" in
+    status) status ;;
+    apn)
+        [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]] || { echo "ERROR: give the APN, e.g. uz801-lte apn internet" >&2; exit 1; }
+        nmcli connection modify lte gsm.apn "$2"
+        echo "APN saved: $2"
+        connect ;;
+    restart) nmcli connection down lte >/dev/null 2>&1 || true; connect ;;
+    *) echo "usage: uz801-lte [status|apn NAME|restart]" >&2; exit 1 ;;
+esac

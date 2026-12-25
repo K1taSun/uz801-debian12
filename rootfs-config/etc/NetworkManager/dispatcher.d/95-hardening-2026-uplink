@@ -1,0 +1,9 @@
+#!/bin/sh
+# hardening-2026 (2026-12-14): sync NTP and DoT as soon as LTE is up.
+# Otherwise timesyncd and stubby wait for minutes after failures from before the connection.
+[ "$2" = up ] || [ "$2" = connectivity-change ] || exit 0
+case "$1" in wwan*) ;; *) [ "$2" = connectivity-change ] || exit 0 ;; esac
+systemctl restart systemd-timesyncd.service
+for i in 1 2 3 4 5 6 7 8 9 10; do [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && break; sleep 2; done
+systemctl restart stubby.service
+exit 0

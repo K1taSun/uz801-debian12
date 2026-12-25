@@ -1,0 +1,94 @@
+Recover the LTE data link after a failed wakeup.
+
+The driver votes for power each time the link was idle for a second. When the
+modem did not answer one of these votes, the driver kept the error and never
+asked again: LTE stayed connected, but no packet left the modem until a restart.
+Now it asks twice, and after a failure the next packet starts a new attempt.
+For Linux 6.12, apply after bam-dmux-stats.patch with: patch -p1
+
+--- a/drivers/net/wwan/qcom_bam_dmux.c
++++ b/drivers/net/wwan/qcom_bam_dmux.c
+@@ -251,8 +251,10 @@
+ 	}
+ 
+ 	ret = pm_runtime_get_sync(dmux->dev);
+-	if (ret < 0)
++	if (ret < 0) {
++		pm_runtime_set_suspended(dmux->dev); /* clears the error */
+ 		goto tx_fail;
++	}
+ 
+ 	if (!bam_dmux_skb_dma_map(skb_dma, DMA_TO_DEVICE)) {
+ 		ret = -ENOMEM;
+@@ -345,8 +347,10 @@
+ 		return NETDEV_TX_BUSY;
+ 
+ 	active = pm_runtime_get(dmux->dev);
+-	if (active < 0 && active != -EINPROGRESS)
++	if (active < 0 && active != -EINPROGRESS) {
++		queue_pm_work(&dmux->tx_wakeup_work); /* clears the error */
+ 		goto drop;
++	}
+ 
+ 	ret = bam_dmux_tx_prepare_skb(bndev, skb);
+ 	if (ret)
+@@ -387,6 +391,17 @@
+ 	ret = pm_runtime_resume_and_get(dmux->dev);
+ 	if (ret < 0) {
+ 		dev_err(dmux->dev, "Failed to resume: %d\n", ret);
++
++		/* Drop the waiting packets and clear the error, or the link stays dead */
++		pending = atomic_long_xchg(&dmux->tx_deferred_skb, 0);
++		pm_runtime_set_suspended(dmux->dev);
++		for_each_set_bit(i, &pending, BAM_DMUX_NUM_SKB) {
++			struct sk_buff *skb = dmux->tx_skbs[i].skb;
++
++			DEV_STATS_INC(skb->dev, tx_dropped);
++			bam_dmux_tx_done(&dmux->tx_skbs[i]);
++			dev_kfree_skb(skb);
++		}
+ 		return;
+ 	}
+ 
+@@ -722,16 +737,14 @@
+ 	return 0;
+ }
+ 
+-static int __maybe_unused bam_dmux_runtime_resume(struct device *dev)
++static int bam_dmux_request_power(struct device *dev)
+ {
+ 	struct bam_dmux *dmux = dev_get_drvdata(dev);
+ 
+-	dev_dbg(dev, "runtime resume\n");
+-
+-	/* Wait until previous power down was acked */
++	/* Wait until previous power down was acked, a lost ack must not block us */
+ 	if (!wait_for_completion_timeout(&dmux->pc_ack_completion,
+ 					 BAM_DMUX_REMOTE_TIMEOUT))
+-		return -ETIMEDOUT;
++		dev_warn(dev, "Power down was not acked\n");
+ 
+ 	/* Vote for power state */
+ 	bam_dmux_pc_vote(dmux, true);
+@@ -771,6 +784,21 @@
+ 	return 0;
+ }
+ 
++static int __maybe_unused bam_dmux_runtime_resume(struct device *dev)
++{
++	int ret;
++
++	dev_dbg(dev, "runtime resume\n");
++
++	/* The modem sometimes misses a vote, but answers the next one */
++	ret = bam_dmux_request_power(dev);
++	if (ret) {
++		dev_warn(dev, "No answer to power up (%d), trying again\n", ret);
++		ret = bam_dmux_request_power(dev);
++	}
++	return ret;
++}
++
+ static int bam_dmux_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;

@@ -1,0 +1,42 @@
+#!/bin/bash
+# uz801-status - quick modem status, without sudo and without changing the system.
+set -uo pipefail
+ok() { printf '  [OK]    %-11s %s\n' "$1" "$2"; }
+warn() { printf '  [WARN]  %-11s %s\n' "$1" "$2"; }
+
+M=$(mmcli -m any -K 2>/dev/null || true)
+field() { sed -n "s/^$1 *: *//p" <<<"$M" | head -1; }
+s=$(field 'modem\.generic\.state')
+case "$s" in
+    connected) ok LTE "connected: $(field 'modem\.3gpp\.operator-name'), signal $(field 'modem\.generic\.signal-quality\.value')%" ;;
+    "") warn LTE "modem not visible (after boot wait 2-3 min)" ;;
+    *) warn LTE "state: $s - details: uz801-lte" ;;
+esac
+
+if [ "$(nmcli -t -g GENERAL.STATE connection show hotspot 2>/dev/null)" = activated ]; then ok Wi-Fi "hotspot works"
+else warn Wi-Fi "hotspot is down - nmcli connection up hotspot"; fi
+
+if timeout 10 getent ahostsv4 debian.org >/dev/null 2>&1; then ok DNS "names resolve"
+else warn DNS "no response (check LTE and the clock)"; fi
+if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]; then ok Clock "synchronized"
+else warn Clock "not synchronized - DNS may not work yet"; fi
+
+t=0
+for z in /sys/class/thermal/thermal_zone*/temp; do
+    v=$(cat "$z" 2>/dev/null) || continue
+    [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt "$t" ] && t=$v
+done
+t=$((t / 1000))
+if [ "$t" -eq 0 ]; then warn Temperature "no reading"
+elif [ "$t" -ge 85 ]; then warn Temperature "$t C - move the modem away from the computer (USB extension cable)"
+else ok Temperature "$t C"; fi
+
+ram=$(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo)
+if [ "$ram" -lt 80 ]; then warn RAM "only $ram MiB free"; else ok RAM "$ram MiB free"; fi
+if grep -q '^/dev/zram0 ' /proc/swaps; then
+    read -r data _ used _ < /sys/block/zram0/mm_stat
+    ok zram "$((data / 1048576)) MiB of data in $((used / 1048576)) MiB RAM"
+else warn zram "inactive - sudo systemctl restart uz801-zram"; fi
+
+read -r free pct < <(df -Pm / | awk 'NR==2{sub("%","",$5); print $4, $5}')
+if [ "$pct" -ge 90 ]; then warn Disk "$free MiB free - uz801-cleanup"; else ok Disk "$free MiB free ($pct% used)"; fi

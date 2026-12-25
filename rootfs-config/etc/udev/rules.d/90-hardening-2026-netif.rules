@@ -1,0 +1,4 @@
+# /etc/udev/rules.d/90-hardening-2026-netif.rules - hardening-2026
+# Every new network interface (e.g. a new USB gadget function, tun, vxlan)
+# is recorded in the journal.
+ACTION=="add", SUBSYSTEM=="net", RUN+="/usr/bin/logger -t hardening-netif -p auth.notice new-net-interface=%k driver=$env{ID_NET_DRIVER}"

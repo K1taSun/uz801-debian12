@@ -1,0 +1,10 @@
+# try-login.exp ACCOUNT PASSWORD : does SSH let it in
+set timeout 90; log_user 0; set k [lindex $argv 0]; set sent 0
+spawn ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o NumberOfPasswordPrompts=1 $k@192.168.200.1 id
+expect {
+  -re {assword: ?$} { if {$sent} { puts "SSH $k: refused after the password"; exit }; set sent 1; sleep 1; send "[lindex $argv 1]\r"; exp_continue }
+  -re {uid=[^\n]*} { puts "SSH $k: ALLOWED-IN $expect_out(0,string)" }
+  -re {denied|closed|reset} { puts "SSH $k: refused (password sent: $sent)" }
+  timeout { puts "SSH $k: no response" }
+  eof { puts "SSH $k: closed (password sent: $sent)" }
+}

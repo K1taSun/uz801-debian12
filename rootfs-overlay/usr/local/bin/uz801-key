@@ -1,0 +1,79 @@
+#!/bin/bash
+# uz801-key - adds an SSH key for logging in to the modem (account "user").
+#   uz801-key             menu
+#   uz801-key add         paste a public key from the computer
+#   uz801-key generate    generate a new key pair on the modem
+# The modem accepts only ed25519 keys (ssh-ed25519 or sk-ssh-ed25519@openssh.com).
+set -euo pipefail
+# SSH only lets the user account in, so a key on another account would be useless
+[ "$(id -u)" != 0 ] || exec sudo -H -u user "$0" "$@"
+[ "$(id -un)" = user ] || { echo "uz801-key only works on the user account" >&2; exit 1; }
+umask 077
+AK=$HOME/.ssh/authorized_keys
+mkdir -p "$HOME/.ssh"
+chmod 700 "$HOME/.ssh"
+touch "$AK"
+chmod 600 "$AK"
+[ -z "$(tail -c1 "$AK")" ] || echo >> "$AK" # without a final newline the new key would be glued to the previous one
+
+show_pc() {
+    cat <<'EOF'
+
+You can also add a key from the computer (PowerShell) if you already have an ed25519 key:
+  type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh user@192.168.200.1 uz801-key add
+New key on the computer:  ssh-keygen -t ed25519
+EOF
+}
+
+add() {
+    echo "Paste the public key (one line starting with ssh-ed25519) and press Enter:"
+    local line t b
+    IFS= read -r line || true
+    line=${line%$'\r'}
+    read -r t b _ <<<"$line"
+    case "$t" in ssh-ed25519|sk-ssh-ed25519@openssh.com) ;; *) echo "This is not an ed25519 key - nothing was added." >&2; return 1 ;; esac
+    ssh-keygen -lf - <<<"$t $b" >/dev/null 2>&1 || { echo "The key is damaged or cut off - nothing was added." >&2; return 1; }
+    if grep -qF "$b" "$AK"; then echo "This key is already added."; return 0; fi
+    printf '%s\n' "$line" >> "$AK"
+    echo "Key added. Login: ssh -i PATH_TO_PRIVATE_KEY user@192.168.200.1"
+}
+
+generate() {
+    local d
+    d=$(mktemp -d)
+    trap 'shred -u "$d/key" 2>/dev/null || true; rm -rf "$d"' RETURN
+    ssh-keygen -q -t ed25519 -N '' -C "uz801-$(hostname)-$(date +%Y%m%d)" -f "$d/key"
+    cat "$d/key.pub" >> "$AK"
+    cat <<EOF
+
+A new login key was added. Below is the PRIVATE KEY - shown only once and
+deleted from the modem right away. Save it on the computer:
+
+  1. Select and copy all lines of the key (including BEGIN and END).
+  2. On the computer, in a NEW PowerShell window (do not type anything here):
+       mkdir -Force \$env:USERPROFILE\.ssh; Get-Clipboard | Set-Content -Encoding ascii \$env:USERPROFILE\.ssh\uz801_ed25519
+  3. Log in:
+       ssh -i \$env:USERPROFILE\.ssh\uz801_ed25519 user@192.168.200.1
+
+EOF
+    cat "$d/key"
+    echo
+    echo "The private key was deleted from the modem."
+}
+
+case "${1:-menu}" in
+    add) add ;;
+    generate) generate ;;
+    menu)
+        echo "An SSH key lets you log in without a password (easier and safer)."
+        echo "  1) paste a public key from my computer"
+        echo "  2) generate a new key here (the private key is shown once)"
+        echo "  3) skip"
+        read -r -p "Choice [1-3]: " c
+        case "$c" in
+            1) add; show_pc ;;
+            2) generate ;;
+            *) echo "Skipped. Later: uz801-key"; show_pc ;;
+        esac ;;
+    *) echo "usage: uz801-key [add|generate]" >&2; exit 1 ;;
+esac

@@ -1,0 +1,6 @@
+Name: Lock the account for 5 minutes after 10 wrong passwords
+Default: yes
+Priority: 0
+Auth-Type: Primary
+Auth:
+	[default=die]	pam_faillock.so authfail deny=10 unlock_time=300

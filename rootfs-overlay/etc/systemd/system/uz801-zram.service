@@ -1,0 +1,19 @@
+[Unit]
+Description=UZ801: compressed swap in RAM (zram)
+DefaultDependencies=no
+# no After=local-fs.target: tmp.mount waits for swap.target, which would create a cycle
+After=systemd-modules-load.service systemd-sysctl.service
+Before=swap.target hardening-kmods.service msm8916-opt.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
+# restart also loads new settings; no ExecStop, so that swapoff does not delay shutdown
+ExecStart=/usr/local/sbin/uz801-zram restart
+
+[Install]
+WantedBy=swap.target

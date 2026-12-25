@@ -1,0 +1,10 @@
+# /etc/sudoers.d/10-hardening-2026 - hardening-2026 stage 2
+# use_pty: the command gets its own pseudo-terminal (protects against TIOCSTI, i.e. injecting
+#          characters into the administrator's terminal after sudo ends).
+# timestamp_timeout=5: the password is valid for 5 min (default 15).
+# passwd_tries=3, no password feedback.
+Defaults use_pty
+Defaults timestamp_timeout=5
+Defaults passwd_tries=3
+Defaults !pwfeedback
+Defaults !visiblepw

@@ -1,0 +1,47 @@
+#!/bin/bash
+# uz801-firmware - installs the LTE and Wi-Fi firmware copied from THIS modem before the system was installed.
+#   uz801-firmware              from the boot partition (the installer appends it there); run by the first boot
+#   sudo uz801-firmware FILE    from a firmware.tar.gz file
+# In the boot partition, 16 MiB after the start of the kernel image: a 512 B header "UZ801-FIRMWARE-1 SIZE SHA256", then tar.gz.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+[ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+FW=/usr/lib/firmware
+T=$(mktemp -d /var/tmp/uz801-fw.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+
+if [ $# -gt 0 ]; then
+    cp -- "$1" "$T/fw.tar.gz"
+else
+    P=""
+    # /dev/disk/by-partlabel does not exist this early
+    for u in /sys/class/block/*/uevent; do
+        if grep -qx 'PARTNAME=boot' "$u"; then P=/dev/$(sed -n 's/^DEVNAME=//p' "$u"); break; fi
+    done
+    [ -b "$P" ] || { echo "no boot partition" >&2; exit 1; }
+    N=""
+    for kib in 16384 16896 17408; do # lk2nd in the boot partition shifts the image by 512 KiB or 1 MiB
+        read -r M N S _ < <(dd if="$P" bs=512 skip=$((kib * 2)) count=1 status=none | tr -d '\0'; echo) || true
+        [ "${M:-}" = UZ801-FIRMWARE-1 ] && break
+        N=""
+    done
+    [[ "$N" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "no firmware in the boot partition" >&2; exit 1; }
+    dd if="$P" bs=512 skip=$((kib * 2 + 1)) count=$(((N + 511) / 512)) status=none | head -c "$N" > "$T/fw.tar.gz"
+    echo "$S  $T/fw.tar.gz" | sha256sum -c --status || { echo "the firmware in the boot partition is damaged" >&2; exit 1; }
+fi
+
+mkdir "$T/n"
+# known names only: root unpacks the archive
+tar -xzf "$T/fw.tar.gz" -C "$T/n" --no-same-owner --no-same-permissions --wildcards --no-wildcards-match-slash \
+    'modem.*' mba.mbn 'wcnss.*' wlan/prima/WCNSS_qcom_wlan_nv.bin
+[ -z "$(find "$T/n" ! -type f ! -type d)" ] || { echo "disallowed files in the archive" >&2; exit 1; }
+for f in modem.mdt mba.mbn wcnss.mdt wlan/prima/WCNSS_qcom_wlan_nv.bin; do
+    [ -s "$T/n/$f" ] || { echo "$f is missing from the archive" >&2; exit 1; }
+done
+rm -f "$FW"/modem.* "$FW"/wcnss.*
+install -d -m 755 "$FW/wlan/prima"
+install -m 644 "$T"/n/{modem.*,mba.mbn,wcnss.*} "$FW/"
+install -m 644 "$T/n/wlan/prima/WCNSS_qcom_wlan_nv.bin" "$FW/wlan/prima/"
+sync
+echo "LTE and Wi-Fi firmware installed"

@@ -1,0 +1,71 @@
+#!/bin/bash
+# uz801-wifi - hotspot settings.
+#   uz801-wifi [show]         name and password
+#   uz801-wifi change         new name / password (Enter = no change)
+#   uz801-wifi channel 1-11   2.4 GHz channel (usually 1, 6 or 11 is best)
+# If the hotspot does not come up with the new settings, the previous ones are restored.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+D=/etc/NetworkManager/system-connections
+F=$D/hotspot.nmconnection
+INFO=/home/user/hotspot-password.txt
+die() { echo "ERROR: $*" >&2; exit 1; }
+value() { sed -n "s/^$1=//p" "$F" | head -1; }
+# characters safe in a NetworkManager file: printable ASCII without \ and ; and no spaces at the ends
+safe_chars() { [[ "$1" =~ ^[\ -~]+$ ]] && [[ "$1" != *[\\\;]* ]] && [[ "$1" != " "* ]] && [[ "$1" != *" " ]]; }
+
+bring_up() { nmcli connection reload && nmcli -w 30 connection up hotspot >/dev/null; }
+
+save() { # save SSID PASSWORD CHANNEL
+    local l old
+    old=$(cat "$F")
+    while IFS= read -r l; do
+        case "$l" in
+            ssid=*) l="ssid=$1" ;;
+            psk=*) l="psk=$2" ;;
+            channel=*) l="channel=$3" ;;
+        esac
+        printf '%s\n' "$l"
+    done <<<"$old" > "$D/.hotspot.new"
+    mv -f "$D/.hotspot.new" "$F"
+    if ! bring_up; then
+        printf '%s\n' "$old" > "$D/.hotspot.new"
+        mv -f "$D/.hotspot.new" "$F"
+        bring_up || true
+        die "the hotspot did not come up - previous settings restored"
+    fi
+    printf 'Wi-Fi hotspot\nSSID:     %s\nPassword: %s\nModem address on Wi-Fi: 192.168.100.1\n' "$1" "$2" \
+        | setpriv --reuid=user --regid=user --clear-groups sh -c 'cat > "$1"' sh "$INFO" # as user: the directory belongs to that account
+    echo "Saved. Wi-Fi devices may need to reconnect."
+}
+
+change() {
+    local ssid psk h1 h2 channel
+    ssid=$(value ssid); psk=$(value psk); channel=$(value channel)
+    IFS= read -r -p "Network name [$ssid]: " h1 || die "cancelled"
+    ssid=${h1:-$ssid}
+    safe_chars "$ssid" && [ "${#ssid}" -le 32 ] || die "name: 1-32 characters, plain ASCII, without \\ and ;"
+    IFS= read -r -s -p "New password (min. 12 characters, Enter = no change): " h1 || die "cancelled"; echo
+    if [ -n "$h1" ]; then
+        safe_chars "$h1" && [ "${#h1}" -ge 12 ] && [ "${#h1}" -le 63 ] || die "password: 12-63 characters, plain ASCII, without \\ and ;"
+        IFS= read -r -s -p "Repeat the password: " h2 || die "cancelled"; echo
+        [ "$h1" = "$h2" ] || die "the passwords differ - nothing was changed"
+        psk=$h1
+    fi
+    save "$ssid" "$psk" "$channel"
+}
+
+K=${1:-show}
+case "$K" in
+    show) if [ -r "$INFO" ]; then cat "$INFO"; elif [ -e "$INFO" ]; then die "only the user account can see the Wi-Fi password"; else die "missing $INFO"; fi ;;
+    change|channel)
+        [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+        [ -f "$F" ] || die "no hotspot profile"
+        if [ "$K" = change ]; then change
+        else
+            [[ "${2:-}" =~ ^([1-9]|1[01])$ ]] || die "give a channel 1-11"
+            save "$(value ssid)" "$(value psk)" "$2"
+        fi ;;
+    *) echo "usage: uz801-wifi [show|change|channel 1-11]" >&2; exit 1 ;;
+esac

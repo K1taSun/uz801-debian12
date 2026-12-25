@@ -1,0 +1,51 @@
+Count the traffic of the LTE interface (wwan0).
+
+The driver never updated the interface counters, so "ip -s link", vnstat, nload
+and bmon showed zero for LTE. For Linux 6.12, apply with: patch -p1
+
+--- a/drivers/net/wwan/qcom_bam_dmux.c
++++ b/drivers/net/wwan/qcom_bam_dmux.c
+@@ -337,6 +337,7 @@
+ 	struct bam_dmux_netdev *bndev = netdev_priv(netdev);
+ 	struct bam_dmux *dmux = bndev->dmux;
+ 	struct bam_dmux_skb_dma *skb_dma;
++	unsigned int len = skb->len; /* without the header and padding */
+ 	int active, ret;
+ 
+ 	skb_dma = bam_dmux_tx_queue(dmux, skb);
+@@ -359,6 +360,7 @@
+ 		if (!atomic_long_fetch_or(BIT(skb_dma - dmux->tx_skbs),
+ 					  &dmux->tx_deferred_skb))
+ 			queue_pm_work(&dmux->tx_wakeup_work);
++		dev_sw_netstats_tx_add(netdev, 1, len);
+ 		return NETDEV_TX_OK;
+ 	}
+ 
+@@ -366,9 +368,11 @@
+ 		goto drop;
+ 
+ 	dma_async_issue_pending(dmux->tx);
++	dev_sw_netstats_tx_add(netdev, 1, len);
+ 	return NETDEV_TX_OK;
+ 
+ drop:
++	DEV_STATS_INC(netdev, tx_dropped);
+ 	bam_dmux_tx_done(skb_dma);
+ 	dev_kfree_skb_any(skb);
+ 	return NETDEV_TX_OK;
+@@ -414,6 +418,7 @@
+ static void bam_dmux_netdev_setup(struct net_device *dev)
+ {
+ 	dev->netdev_ops = &bam_dmux_ops;
++	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+ 
+ 	dev->type = ARPHRD_RAWIP;
+ 	SET_NETDEV_DEVTYPE(dev, &wwan_type);
+@@ -536,6 +541,7 @@
+ 		break;
+ 	}
+ 
++	dev_sw_netstats_rx_add(netdev, skb->len);
+ 	netif_receive_skb(skb);
+ }
+ 

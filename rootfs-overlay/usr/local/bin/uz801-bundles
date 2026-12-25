@@ -1,0 +1,63 @@
+#!/bin/bash
+# uz801-bundles - one-time question about programs (first login).
+# After a successful installation or a skip it removes itself and the bundle scripts.
+# If something fails, the scripts stay and the question comes back at the next login.
+# An installed bundle can be removed later: uz801-extras remove NAME
+set -uo pipefail
+D=/usr/local/share/uz801-bundles
+shopt -s nullglob
+
+if [ "${1:-}" = run ]; then # run [FILE...] - as root; without files = only remove the scripts
+    shift
+    [ "$(id -u)" = 0 ] || { echo "run: uz801-bundles" >&2; exit 1; }
+    if [ $# -gt 0 ]; then
+        echo "Waiting for internet and the clock (up to 3 minutes)..."
+        ready=0
+        for _ in {1..36}; do
+            if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] \
+                && timeout 10 getent ahostsv4 deb.debian.org >/dev/null 2>&1; then ready=1; break; fi
+            sleep 5
+        done
+        [ "$ready" = 1 ] || { echo "No internet. I will ask again at the next login (LTE: uz801-lte, internet from the computer: uz801-usb on)." >&2; exit 1; }
+    fi
+    failed=0
+    for p in "$@"; do
+        [[ "$p" =~ ^[0-9]-[a-z]+\.sh$ ]] && [ -f "$D/$p" ] || { echo "unknown bundle: $p" >&2; exit 1; }
+        echo; echo "=== $p ==="
+        bash "$D/$p" || { echo "Bundle $p was not installed." >&2; failed=1; }
+    done
+    [ "$failed" = 0 ] || { echo "The scripts stay - I will ask again at the next login." >&2; exit 1; }
+    rm -rf /usr/local/share/uz801-bundles
+    rm -f /usr/local/bin/uz801-bundles
+    echo "Done. Installation scripts removed."
+    exit 0
+fi
+
+[ -t 0 ] || { echo "uz801-bundles needs a terminal" >&2; exit 1; }
+B=("$D"/[0-9]-*.sh)
+[ "${#B[@]}" -gt 0 ] || exit 0
+echo
+echo "=== Programs to install ==="
+echo "Downloading over LTE uses your data plan. To use the computer's internet: Enter, then uz801-usb on"
+for i in "${!B[@]}"; do
+    printf '  %d) %s\n     space: %s\n' "$((i + 1))" "$(sed -n 's/^# DESC: //p' "${B[$i]}")" "$(sed -n 's/^# SPACE: //p' "${B[$i]}")"
+done
+echo "  a) all"
+echo "  s) skip - install nothing and remove these scripts"
+echo "  Enter) ask at the next login"
+while read -r -p "Choice (e.g. 1 3): " c; do
+    c=${c//,/ }
+    SEL=()
+    case "$c" in
+        "") exit 0 ;;
+        s|S) exec sudo "$0" run ;;
+        a|A) SEL=("${B[@]##*/}") ;;
+        *)
+            for n in $c; do
+                if [[ "$n" =~ ^[1-9]$ ]] && [ "$n" -le "${#B[@]}" ]; then SEL+=("$(basename "${B[$((n - 1))]}")")
+                else SEL=(); break; fi
+            done ;;
+    esac
+    [ "${#SEL[@]}" -eq 0 ] || exec sudo "$0" run "${SEL[@]}"
+    echo "Type numbers from the list, a, s or just Enter."
+done

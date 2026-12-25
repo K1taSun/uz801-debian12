@@ -1,0 +1,2 @@
+// File capabilities disappear when a package is upgraded - set them again after every change.
+DPkg::Post-Invoke { "[ ! -x /usr/local/sbin/uz801-netcaps ] || /usr/local/sbin/uz801-netcaps || true"; };

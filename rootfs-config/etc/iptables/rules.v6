@@ -1,0 +1,19 @@
+# /etc/iptables/rules.v6 - hardening-2026 (ip6tables-legacy, IPv6)
+# No IPv6 on the LAN: FORWARD is closed. SSH does not listen on IPv6 (AddressFamily inet).
+# The previous rule "-s fe80::/10 --dport 22" without -i let neighbours on a hotel
+# network connect over link-local - removed.
+# ICMPv6 before "INVALID DROP": Neighbor Discovery packets are not tracked by
+# conntrack and would count as INVALID, which would break IPv6 on LTE.
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -p ipv6-icmp -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -i lo -j ACCEPT
+# DHCPv6 replies for our own address (LTE/Wi-Fi client)
+-A INPUT -s fe80::/10 -p udp --sport 547 --dport 546 -j ACCEPT
+-A OUTPUT ! -o lo -p udp --dport 53 -j DROP
+-A OUTPUT ! -o lo -p tcp --dport 53 -j DROP
+COMMIT

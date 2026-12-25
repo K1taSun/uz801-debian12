@@ -1,0 +1,4 @@
+# Network scripts that need root, without a password for "netdev". They check their arguments themselves.
+# Never add ip, iptables or uz801-extras here: with root rights they open the whole system.
+%netdev ALL=(root) NOPASSWD: /usr/local/bin/uz801-wifi change, /usr/local/bin/uz801-wifi channel *, \
+    /usr/local/bin/uz801-usb on *, /usr/local/bin/uz801-usb off, /usr/local/bin/uz801-qmi *

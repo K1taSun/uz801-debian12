@@ -1,0 +1,20 @@
+# /etc/systemd/system/tmp.mount - hardening-2026
+# /tmp in RAM (protects the eMMC). 48 MiB: fits in the 381 MiB RAM budget
+# (tmpfs only takes memory as it is written). No noexec: dpkg/apt scripts
+# may run files from /tmp.
+[Unit]
+Description=Temporary Directory /tmp (tmpfs, hardening-2026)
+ConditionPathIsSymbolicLink=!/tmp
+DefaultDependencies=no
+Conflicts=umount.target
+Before=local-fs.target umount.target
+After=swap.target
+
+[Mount]
+What=tmpfs
+Where=/tmp
+Type=tmpfs
+Options=mode=1777,strictatime,nosuid,nodev,size=48M,nr_inodes=16k
+
+[Install]
+WantedBy=local-fs.target

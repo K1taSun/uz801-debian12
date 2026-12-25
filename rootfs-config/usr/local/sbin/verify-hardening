@@ -1,0 +1,208 @@
+#!/bin/bash
+# verify-hardening  (installed as /usr/local/sbin/verify-hardening)
+# Checks the hardening: PASS / WARN / FAIL. Exit code = number of FAILs.
+# Run: sudo verify-hardening  (preferably from a session through the socket).
+set -u   # no pipefail: "cmd | grep -q" must not give a false FAIL because of SIGPIPE
+if [ -r /usr/local/lib/hardening-2026/lib-hardening.sh ]; then
+    # shellcheck source=lib-hardening.sh
+    . /usr/local/lib/hardening-2026/lib-hardening.sh
+else
+    # shellcheck source=lib-hardening.sh
+    . "$(cd "$(dirname "$0")" && pwd)/lib-hardening.sh"
+fi
+need_root
+P=0; W=0; F=0
+pass() { printf '  [PASS] %s\n' "$*"; P=$((P+1)); }
+wrn()  { printf '  [WARN] %s\n' "$*"; W=$((W+1)); }
+fail() { printf '  [FAIL] %s\n' "$*"; F=$((F+1)); }
+chk()  { local d="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
+hdr()  { printf '\n== %s ==\n' "$*"; }
+hd_detect_caps
+
+hdr "SSH"
+chk "sshd -t (syntax)" sshd -t
+T="$(sshd -T 2>/dev/null)"
+for kv in "maxsessions 1" "maxstartups 1:100:1" "maxauthtries 3" "logingracetime 30" \
+          "clientaliveinterval 30" "clientalivecountmax 2" "passwordauthentication yes" \
+          "kbdinteractiveauthentication yes" "permitrootlogin no" "x11forwarding no" \
+          "allowtcpforwarding no" "authenticationmethods publickey password keyboard-interactive"; do
+    if grep -qx "$kv" <<<"$T"; then pass "sshd: $kv"; else fail "sshd: expected '$kv', got '$(grep "^${kv%% *} " <<<"$T")'"; fi
+done
+[ "$(getent shadow user | cut -d: -f3)" = 0 ] && wrn "the user password is the default one - log in and change it" || pass "user password changed after installation"
+KEX="$(awk '/^kexalgorithms /{print $2}' <<<"$T")"
+case "$KEX" in
+    mlkem768x25519-sha256*|sntrup761x25519-sha512*) pass "hybrid PQ KEX first: ${KEX%%,*}" ;;
+    *) fail "KEX without a PQ hybrid: $KEX" ;;
+esac
+case "$(awk '/^ciphers /{print $2}' <<<"$T")" in
+    chacha20-poly1305@openssh.com*) pass "first cipher: chacha20-poly1305 (CPU without AES-CE)" ;;
+    *) wrn "first cipher is not chacha20-poly1305" ;;
+esac
+chk "ssh.socket active" systemctl is-active ssh.socket
+[ "$(systemctl show -p Accept --value ssh.socket)" = yes ] && pass "ssh.socket Accept=yes" || fail "ssh.socket Accept!=yes"
+MC="$(systemctl show -p MaxConnections --value ssh.socket)"
+[ "$MC" = 4 ] && pass "ssh.socket MaxConnections=4" || fail "ssh.socket MaxConnections=$MC"
+systemctl is-active -q ssh.service && fail "ssh.service still active (second listener)" || pass "ssh.service inactive"
+# Five connections at once: at most 4 may get an answer from sshd.
+N="$(timeout 30 bash -c 'n=0; for i in 1 2 3 4 5; do exec {f}<>"/dev/tcp/$0/22" && read -r -t 5 -n 4 x <&$f && [ "$x" = SSH- ] && n=$((n+1)); done; echo $n' "$MGMT_IP" 2>/dev/null || true)"
+[ "${N:-5}" -le 4 ] && pass "SSH: a connection over the limit is refused" || fail "SSH: ${N:-no answer} of 5 connections accepted"
+
+hdr "Listening ports / interfaces"
+SS="$(ss -H -tulpn 2>/dev/null)"
+echo "$SS" | awk '{print "    " $1, $5, $7}'
+if echo "$SS" | awk '{print $5}' | grep -qE '^(0\.0\.0\.0|\*|\[::\]):22$'; then fail "SSH listens on all addresses"; else pass "SSH does not listen on 0.0.0.0/::"; fi
+for ifc in /sys/class/net/wwan*; do
+    [ -e "$ifc" ] || continue
+    n="$(basename "$ifc")"
+    for a in $(ip -o addr show dev "$n" 2>/dev/null | awk '{print $4}' | cut -d/ -f1); do
+        if echo "$SS" | awk '{print $5}' | grep -qE "^\[?${a//./\\.}\]?:"; then fail "a service listens on the LTE address $n ($a)"; fi
+    done
+done
+pass "no services bound to wwan* addresses"
+
+hdr "Firewall (iptables-legacy)"
+IPT="$(iptables-legacy -S 2>/dev/null)"
+grep -qx -- '-P INPUT DROP' <<<"$IPT" && pass "INPUT policy DROP" || fail "INPUT policy is not DROP"
+grep -qx -- '-P FORWARD DROP' <<<"$IPT" && pass "FORWARD policy DROP" || fail "FORWARD policy is not DROP"
+[ "$(iptables-legacy -S INPUT | sed -n 2p)" = "-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT" ] \
+    && pass "fastpath ESTABLISHED,RELATED is the first rule" || wrn "fastpath is not the first INPUT rule"
+grep -q -- '--dport 22' <<<"$IPT" && ! grep -- '--dport 22' <<<"$IPT" | grep -qv HD_MGMT \
+    && pass "port 22 only in the HD_MGMT chain (usb0)" || fail "port 22 allowed outside usb0"
+ip6tables-legacy -S INPUT | grep -q -- '--dport 22' && fail "IPv6 allows SSH" || pass "IPv6: SSH closed"
+command -v ufw >/dev/null 2>&1 && wrn "ufw installed (conflicts with iptables)" || pass "no ufw/firewalld"
+[ "$HAVE_TCPMSS" = 1 ] || wrn "no xt_TCPMSS (neither in the kernel nor from stage 3) - MSS clamping unavailable"
+[ "$HAVE_XT_CONNLIMIT" = 1 ] || pass "SSH connection limit enforced by systemd (no xt_connlimit/nft in the kernel)"
+
+hdr "sysctl"
+for kv in kernel.kptr_restrict=2 kernel.dmesg_restrict=1 kernel.unprivileged_bpf_disabled=1 \
+          kernel.randomize_va_space=2 net.ipv4.conf.all.accept_redirects=0 \
+          net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.all.rp_filter=2 fs.protected_regular=2 \
+          kernel.perf_event_paranoid=3 net.core.bpf_jit_harden=2; do
+    k="${kv%%=*}"; v="${kv#*=}"; cur="$(sysctl -n "$k" 2>/dev/null || echo MISSING)"
+    [ "$cur" = "$v" ] && pass "$k=$cur" || fail "$k=$cur (expected $v)"
+done
+[ "$(sysctl -n net.ipv4.conf.usb0.rp_filter 2>/dev/null)" = 1 ] && pass "usb0 rp_filter=1 (strict)" || wrn "usb0 rp_filter != 1"
+[ "$HAVE_SYNCOOKIES" = 1 ] || wrn "no CONFIG_SYN_COOKIES - SYN protection only by exposing SSH on usb0 alone"
+
+hdr "Crypto"
+if [ "$HAVE_ARM_CE" = 1 ]; then pass "ARMv8 Crypto Extensions"; else wrn "CPU without ARMv8 CE (aes/pmull) - NEON is used"; fi
+if [ "$HAVE_QCE" = 1 ]; then pass "QCE registered in /proc/crypto"; else wrn "QCE registers no algorithms (driver without a device in the DT)"; fi
+grep -qE '^driver *: (chacha20-neon|chacha-neon)' /proc/crypto && pass "chacha20-neon loaded" || wrn "chacha20-neon not loaded"
+grep -qE '^driver *: [a-z]+-aes-neonbs' /proc/crypto && pass "aes-neonbs available" || wrn "no aes-neonbs"
+
+hdr "CPU / IRQ / RPS"
+for pat in ci_hdrc wcn36xx_rx bam_dma; do
+    irq="$(awk -v p="$pat" -F: '$0 ~ p {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)"
+    [ -n "$irq" ] || continue
+    printf '    IRQ %s (%s) affinity=%s\n' "$irq" "$pat" "$(cat "/proc/irq/$irq/smp_affinity" 2>/dev/null)"
+    [ "$(cat "/proc/irq/$irq/smp_affinity" 2>/dev/null)" != f ] && pass "IRQ $pat pinned" || wrn "IRQ $pat at the default f"
+done
+for n in usb0 wlan0; do
+    [ -e "/sys/class/net/$n/queues/rx-0/rps_cpus" ] || continue
+    r="$(cat "/sys/class/net/$n/queues/rx-0/rps_cpus")"
+    [ "$r" != 0 ] && pass "$n RPS=$r" || wrn "$n RPS disabled"
+done
+
+hdr "Memory / eMMC"
+swapon --show=NAME --noheadings | grep -q . && pass "swap active: $(swapon --show=NAME,TYPE --noheadings | tr '\n' ' ')" || wrn "no swap"
+[ "$HAVE_ZRAM" = 1 ] || wrn "no zram (neither in the kernel nor from stage 3) - only the swapfile on the eMMC"
+findmnt -n -o FSTYPE /tmp | grep -q tmpfs && pass "/tmp = tmpfs" || wrn "/tmp is not tmpfs (active after a reboot)"
+findmnt -n -o OPTIONS / | grep -q noatime && pass "/ noatime" || fail "/ without noatime"
+grep -qiE '^Storage=volatile' /etc/systemd/journald.conf.d/*.conf 2>/dev/null && pass "journald volatile (RAM)" || wrn "journald writes to the eMMC"
+MA="$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
+[ "$MA" -ge 120 ] && pass "MemAvailable ${MA} MiB" || wrn "MemAvailable only ${MA} MiB"
+
+hdr "DNS (DoT + DNSSEC + leaks)"
+if systemctl is-active -q stubby.service; then
+    pass "stubby active"
+    ss -H -tn state established '( dport = :853 )' | grep -q . && pass "active DoT connection (853)" || wrn "no DoT connection at the moment"
+    R1="$(/usr/local/lib/hardening-2026/dns-test.py 127.0.0.1 dnssec-failed.org 2>/dev/null | cut -d' ' -f1)"
+    [ "$R1" = SERVFAIL ] && pass "DNSSEC: dnssec-failed.org -> SERVFAIL" || fail "DNSSEC does not reject a bad signature (status: ${R1:-none})"
+    /usr/local/lib/hardening-2026/dns-test.py 127.0.0.1 debian.org 2>/dev/null | grep -q ' ad$' && pass "DNSSEC: AD flag for debian.org" || wrn "no AD flag"
+    if timeout 4 /usr/local/lib/hardening-2026/dns-test.py 9.9.9.9 debian.org >/dev/null 2>&1; then fail "plain DNS from the device to 9.9.9.9 gets through (leak)"; else pass "plain DNS from the device is blocked"; fi
+    grep -q '^nameserver 127.0.0.1' /etc/resolv.conf && pass "resolv.conf -> 127.0.0.1" || fail "resolv.conf does not point to the local resolver"
+else
+    wrn "stubby inactive"
+fi
+iptables-legacy -t nat -S PREROUTING | grep -q 'dport 53 -j DNAT' && pass "client DNS redirected to the local resolver" || wrn "no DNAT for client DNS"
+timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -qx yes && pass "clock synchronized (NTP)" || wrn "clock not synchronized - DoT/DNSSEC may fail"
+
+hdr "Modem (QMI / rmtfs / qrtr)"
+for u in rmtfs qrtr-ns ModemManager; do chk "$u active" systemctl is-active "$u"; done
+if command -v mmcli >/dev/null 2>&1 && mmcli -L 2>/dev/null | grep -q Modem; then
+    pass "ModemManager sees the modem"
+    S="$(mmcli -m any 2>/dev/null | awk -F': ' '/  state:/{print $2; exit}')"
+    case "$S" in *failed*|*locked*) wrn "modem state: $S (no SIM card or it is locked?)" ;; *) pass "modem state: ${S:-?}" ;; esac
+else
+    fail "ModemManager does not see the modem"
+fi
+[ -c /dev/wwan0qmi0 ] && { timeout 10 qmicli -d /dev/wwan0qmi0 -p --dms-get-revision >/dev/null 2>&1 && pass "QMI responds (qmicli through the proxy)" || wrn "no response from qmicli"; }
+
+hdr "Network permissions (group netdev)"
+[ "$(getent group netdev | cut -d: -f4)" = user ] && pass "netdev: only the user account" || fail "netdev members: $(getent group netdev | cut -d: -f4)"
+chk "polkit rule for LTE and Wi-Fi" test -s /etc/polkit-1/rules.d/50-uz801-network.rules
+for x in ip iw tc iptables-legacy setpriv; do
+    f="$(readlink -f "$(command -v "$x")")"
+    case "$(getcap "$f")" in *=ei) pass "$x without sudo only for netdev" ;; "") fail "$x lost its network rights - run: sudo uz801-netcaps" ;; *) fail "$x gives rights to every account" ;; esac
+done
+chk "account lock after 10 wrong passwords" grep -q 'pam_faillock.so authfail' /etc/pam.d/common-auth
+[ "$(apt-mark showhold | grep -cE '^lib(qmi|mbim|qrtr)')" -ge 7 ] && pass "LTE packages held back from updates" || fail "LTE packages are not held - an update may break LTE"
+
+hdr "Watchdog / USB / ADB"
+[ "$(systemctl show -p RuntimeWatchdogUSec --value)" != 0 ] && pass "systemd feeds the watchdog ($(systemctl show -p RuntimeWatchdogUSec --value))" || wrn "RuntimeWatchdog disabled"
+pgrep -x adbd >/dev/null && fail "adbd is running" || pass "adbd is not running"
+[ -e /usr/bin/adbd ] && wrn "/usr/bin/adbd still exists" || pass "/usr/bin/adbd removed"
+FN="$(cat /sys/kernel/config/usb_gadget/*/configs/*/strings/*/configuration 2>/dev/null | tr '\n' ' ')"
+{ compgen -G '/sys/kernel/config/usb_gadget/*/functions/ffs.*' || compgen -G '/sys/kernel/config/usb_gadget/*/functions/mass_storage.*'; } >/dev/null && fail "USB gadget exposes ffs/mass_storage" || pass "USB gadget: network only (${FN:-?})"
+
+hdr "Stage 2 (extra hardening)"
+if [ -e /etc/sudoers.d/10-hardening-2026 ]; then
+    visudo -cq && pass "sudoers valid (visudo -c)" || fail "visudo -c reports an error"
+    grep -q '^Defaults use_pty' /etc/sudoers.d/10-hardening-2026 && pass "sudo: use_pty" || fail "sudo without use_pty"
+    HS="$(nmcli -t -f 802-11-wireless-security.proto,802-11-wireless-security.pairwise,802-11-wireless.ap-isolation connection show hotspot 2>/dev/null | cut -d: -f2 | tr '\n' ' ')"
+    case "$HS" in "rsn ccmp 1 "*) pass "hotspot: WPA2-RSN/CCMP + client isolation" ;; *) fail "hotspot: $HS" ;; esac
+    nmcli -s -g 802-11-wireless-security.psk connection show hotspot 2>/dev/null | grep -qx '1234567890' \
+        && fail "the hotspot still has the default password" || pass "hotspot: password is not the default one"
+    [ "$(sysctl -n kernel.core_pattern)" = "|/bin/false" ] && pass "core_pattern -> /bin/false" || fail "core_pattern=$(sysctl -n kernel.core_pattern)"
+    grep -qE '^\*[[:space:]]+hard[[:space:]]+core[[:space:]]+0' /etc/security/limits.d/90-hardening-2026-nocore.conf && pass "limits: hard core 0" || fail "no core limit"
+    [ "$(systemctl show -p DefaultLimitCORE --value)" = 0 ] && pass "systemd DefaultLimitCORE=0" || wrn "DefaultLimitCORE=$(systemctl show -p DefaultLimitCORE --value)"
+    findmnt -no OPTIONS /dev/shm | grep -q noexec && pass "/dev/shm noexec" || fail "/dev/shm without noexec"
+    [ "$(sysctl -n net.ipv4.conf.all.arp_ignore)" = 1 ] && pass "arp_ignore=1, arp_announce=$(sysctl -n net.ipv4.conf.all.arp_announce)" || fail "arp_ignore"
+    [ "$(sysctl -n net.ipv6.conf.all.use_tempaddr)" = 2 ] && pass "IPv6 use_tempaddr=2" || fail "use_tempaddr"
+    grep -q '^btqcomsmd ' /proc/modules && wrn "btqcomsmd still loaded (gone after a reboot)" || pass "btqcomsmd not loaded"
+    [ "$(systemctl show -p Restart --value dnsmasq.service)" = on-failure ] && pass "dnsmasq Restart=on-failure" || fail "dnsmasq without automatic restart"
+    dpkg-query -W -f '${Status}' tor 2>/dev/null | grep -q 'install ok' && wrn "tor still installed" || pass "tor removed"
+    [ -u /usr/sbin/pppd ] && wrn "SUID pppd still present" || pass "no SUID pppd"
+else
+    wrn "stage 2 not applied"
+fi
+
+hdr "Stage 3 (modules for the running kernel)"
+if [ -e /etc/systemd/system/hardening-kmods.service ]; then
+    if [ -e "$HD_STATE_DIR/kmods.enabled" ]; then
+        systemctl is-active -q hardening-kmods.service && pass "hardening-kmods.service active" || fail "hardening-kmods.service inactive"
+        grep -q '^/dev/zram0 ' /proc/swaps && pass "zram0: $(awk '$1=="/dev/zram0"{print $3" KiB, prio "$5}' /proc/swaps), $(cat /sys/block/zram0/comp_algorithm | grep -o '\[[a-z0-9-]*\]')" || fail "zram0 is not used as swap"
+        [ "$(sysctl -n net.ipv4.tcp_congestion_control)" = bbr ] && pass "TCP: bbr" || fail "TCP: $(sysctl -n net.ipv4.tcp_congestion_control)"
+        iptables-legacy -t mangle -S FORWARD | grep -q TCPMSS && pass "MSS clamping (TCPMSS) on wwan" || fail "no TCPMSS"
+        iptables-legacy -S HD_MGMT | grep -q hashlimit && pass "SSH: new connection limit (hashlimit)" || fail "no SSH hashlimit"
+        iptables-legacy -S INPUT | grep -q connlimit && pass "hotspot: connlimit + hashlimit" || fail "no hotspot limits"
+        [ -e "$HD_STATE_DIR/kmods.trying" ] && wrn "the boot guard is still counting down 180 s" || pass "boot guard: stable boot"
+    else
+        ls "$HD_STATE_DIR"/kmods.disabled-* >/dev/null 2>&1 && fail "the guard DISABLED the modules after a failed boot" || wrn "stage 3 modules disabled"
+    fi
+    grep -qE '^-A .*(hashlimit|connlimit|TCPMSS|-m limit|-m recent)' /etc/iptables/rules.v4 \
+        && fail "rules.v4 contains matches from stage 3 modules (without them the firewall will not start)" \
+        || pass "rules.v4 independent of stage 3 modules"
+else
+    wrn "stage 3 not applied"
+fi
+
+hdr "Service sandbox (systemd-analyze security, lower = better)"
+for u in dnsmasq.service stubby.service rmtfs.service qrtr-ns.service openstick-cpuguard.service; do
+    systemctl is-active -q "$u" || continue
+    printf '    %s: %s\n' "$u" "$(systemd-analyze security "$u" 2>/dev/null | tail -n1 | sed 's/.*Overall exposure level for [^:]*: //')"
+done
+
+hdr "Summary"
+printf '  PASS=%d WARN=%d FAIL=%d\n' "$P" "$W" "$F"
+exit "$F"

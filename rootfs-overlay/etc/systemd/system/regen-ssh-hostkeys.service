@@ -1,0 +1,12 @@
+[Unit]
+Description=Regenerate SSH host keys on first boot
+Before=ssh.service
+
+[Service]
+Type=oneshot
+# checks the key itself, not just that the file exists: a power cut can leave an empty file,
+# and then SSH login would be impossible
+ExecStart=/bin/bash -c 'ssh-keygen -y -P "" -f /etc/ssh/ssh_host_ed25519_key >/dev/null 2>&1 || { rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key && sync; }'
+
+[Install]
+WantedBy=multi-user.target

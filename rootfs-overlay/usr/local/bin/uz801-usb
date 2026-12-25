@@ -1,0 +1,35 @@
+#!/bin/bash
+# uz801-usb - internet for the modem from the computer, over the USB cable (e.g. to install programs).
+#   uz801-usb on [COMPUTER_IP]   default: the computer this SSH session comes from
+#   uz801-usb off                back to LTE (a modem reboot does the same)
+# First on the computer (PowerShell as administrator): internet-over-usb.ps1
+# Only the modem itself has internet then. Wi-Fi devices get it back (LTE) after "uz801-usb off".
+set -euo pipefail
+METRIC=50 # lower than LTE, so it takes precedence
+clear_route() { while ip route del default dev usb0 metric "$METRIC" 2>/dev/null; do :; done; }
+
+case "${1:-}" in
+    on)
+        IP=${2:-${SSH_CONNECTION:-}}
+        IP=${IP%% *}
+        [[ "$IP" =~ ^192\.168\.200\.([0-9]{1,3})$ ]] && [ "${BASH_REMATCH[1]}" -ge 2 ] && [ "${BASH_REMATCH[1]}" -le 254 ] \
+            || { echo "ERROR: give the computer's address, e.g. uz801-usb on 192.168.200.50" >&2; exit 1; }
+        [ "$(id -u)" = 0 ] || exec sudo "$0" on "$IP"
+        clear_route
+        ip route add default via "$IP" dev usb0 metric "$METRIC"
+        if ! timeout 10 bash -c 'exec 3<>/dev/tcp/9.9.9.9/853' 2>/dev/null; then
+            clear_route
+            echo "ERROR: the computer does not pass internet through - undone. Run internet-over-usb.ps1 on it" >&2
+            exit 1
+        fi
+        # the clock and encrypted DNS must reconnect over the new route
+        systemctl restart systemd-timesyncd.service stubby.service
+        echo "Internet over USB works (computer $IP). Programs: uz801-bundles or uz801-extras"
+        echo "Wi-Fi devices have no internet until: uz801-usb off" ;;
+    off)
+        [ "$(id -u)" = 0 ] || exec sudo "$0" off
+        clear_route
+        systemctl restart stubby.service
+        echo "Turned off - the modem uses LTE." ;;
+    *) echo "usage: uz801-usb on [COMPUTER_IP] | off" >&2; exit 1 ;;
+esac

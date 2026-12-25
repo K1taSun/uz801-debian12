@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-labelledby="t d" font-family="'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">UZ801 Debian 12 network overview</title>
+  <desc id="d">The UZ801 USB modem connects to the LTE network and shares it over a Wi-Fi hotspot and over USB.</desc>
+  <rect width="1200" height="400" rx="16" fill="#141a22"/>
+
+  <!-- links -->
+  <g fill="none" stroke="#5b6b7f" stroke-width="3">
+    <path d="M262 190H400" stroke-dasharray="2 10" stroke-linecap="round"/>
+    <path d="M610 138V100H868" stroke-dasharray="2 10" stroke-linecap="round"/>
+    <path d="M806 190H840V286H868"/>
+  </g>
+
+  <!-- LTE tower -->
+  <g fill="none" stroke="#e6ebf1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 250L180 150L210 250M160 217H200M169 186H191"/>
+    <path d="M152 164a34 34 0 0 1 0-48M208 164a34 34 0 0 0 0-48"/>
+    <path d="M133 181a58 58 0 0 1 0-82M227 181a58 58 0 0 0 0-82" stroke="#d70a53"/>
+  </g>
+  <circle cx="180" cy="140" r="9" fill="#d70a53"/>
+  <text x="180" y="300" fill="#fff" font-size="24" font-weight="600" text-anchor="middle">LTE network</text>
+  <text x="180" y="330" fill="#9fb0c3" font-size="19" text-anchor="middle">SIM card, Cat 4</text>
+
+  <!-- USB modem -->
+  <rect x="732" y="162" width="74" height="56" rx="4" fill="#b8c3cf"/>
+  <rect x="764" y="174" width="16" height="11" fill="#5b6b7f"/>
+  <rect x="764" y="195" width="16" height="11" fill="#5b6b7f"/>
+  <rect x="418" y="138" width="318" height="104" rx="20" fill="#f4f6f9"/>
+  <rect x="418" y="138" width="16" height="104" rx="8" fill="#d70a53"/>
+  <text x="458" y="188" fill="#141a22" font-size="34" font-weight="700">UZ801</text>
+  <text x="458" y="219" fill="#4a5868" font-size="20">Debian 12, Linux 6.12</text>
+  <circle cx="676" cy="176" r="6" fill="#d70a53"/>
+  <circle cx="698" cy="176" r="6" fill="#2f9e63"/>
+  <text x="577" y="300" fill="#fff" font-size="24" font-weight="600" text-anchor="middle">Router and network lab</text>
+  <text x="577" y="330" fill="#9fb0c3" font-size="19" text-anchor="middle">routing, firewall, tunnels, packet capture</text>
+
+  <!-- Wi-Fi -->
+  <g fill="none" stroke="#e6ebf1" stroke-width="5" stroke-linecap="round">
+    <path d="M900 88a42 42 0 0 1 60 0M914 103a22 22 0 0 1 32 0"/>
+  </g>
+  <circle cx="930" cy="119" r="5.5" fill="#d70a53"/>
+  <text x="990" y="98" fill="#fff" font-size="24" font-weight="600">Wi-Fi hotspot</text>
+  <text x="990" y="127" fill="#9fb0c3" font-size="19">192.168.100.1</text>
+
+  <!-- computer -->
+  <g fill="none" stroke="#e6ebf1" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="898" y="256" width="64" height="44" rx="4"/>
+    <path d="M886 314H974"/>
+  </g>
+  <path d="M914 270l9 8-9 8M930 287h14" fill="none" stroke="#d70a53" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="990" y="282" fill="#fff" font-size="24" font-weight="600">USB and SSH</text>
+  <text x="990" y="311" fill="#9fb0c3" font-size="19">192.168.200.1</text>
+</svg>

@@ -1,0 +1,9 @@
+# Files byte for byte: SHA256SUMS must match on every system.
+* -text
+*.gz binary
+*.img binary
+*.bin binary
+*.mbn binary
+*.exe binary
+*.dll binary
+*.zip binary

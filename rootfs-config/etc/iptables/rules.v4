@@ -1,0 +1,64 @@
+# /etc/iptables/rules.v4 - hardening-2026 (iptables-legacy, IPv4)
+# The 6.7.0-rc4-msm8916 kernel has NO NF_TABLES, xt_connlimit, xt_limit, xt_hashlimit,
+# xt_recent, xt_TCPMSS, xt_multiport, xt_owner or NET_SCHED. Used here are only:
+# conntrack, tcp/udp/icmp, REJECT, DNAT (xt_nat), MASQUERADE.
+# Policy: default-deny on INPUT/FORWARD, ESTABLISHED fastpath first.
+# Management plane: usb0 only (192.168.200.0/24). wwan+ (LTE) and wlan0 in
+# client mode have no open service.
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+# Force local DNS for clients (blocks DNS leaks)
+-A PREROUTING -i usb0 -p udp --dport 53 -j DNAT --to-destination 192.168.200.1:53
+-A PREROUTING -i usb0 -p tcp --dport 53 -j DNAT --to-destination 192.168.200.1:53
+-A PREROUTING -i wlan0 -s 192.168.100.0/24 -p udp --dport 53 -j DNAT --to-destination 192.168.100.1:53
+-A PREROUTING -i wlan0 -s 192.168.100.0/24 -p tcp --dport 53 -j DNAT --to-destination 192.168.100.1:53
+-A POSTROUTING -s 192.168.200.0/24 -o wwan+ -j MASQUERADE
+-A POSTROUTING -s 192.168.200.0/24 -o wlan0 -j MASQUERADE
+-A POSTROUTING -s 192.168.100.0/24 -o wwan+ -j MASQUERADE
+COMMIT
+*filter
+:INPUT DROP [0:0]
+:FORWARD DROP [0:0]
+:OUTPUT ACCEPT [0:0]
+:HD_MGMT - [0:0]
+# --- INPUT: fastpath ---
+-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -i lo -j ACCEPT
+# --- Management Plane (usb0 only) ---
+-A INPUT -i usb0 -s 192.168.200.0/24 -j HD_MGMT
+-A INPUT -i usb0 -p udp --sport 68 --dport 67 -j ACCEPT
+# --- Wi-Fi hotspot: DHCP/DNS/ping only, no SSH ---
+-A INPUT -i wlan0 -p udp --sport 68 --dport 67 -j ACCEPT
+-A INPUT -i wlan0 -s 192.168.100.0/24 -d 192.168.100.1 -p udp --dport 53 -j ACCEPT
+-A INPUT -i wlan0 -s 192.168.100.0/24 -d 192.168.100.1 -p tcp --dport 53 -j ACCEPT
+-A INPUT -i wlan0 -s 192.168.100.0/24 -p icmp --icmp-type echo-request -j ACCEPT
+# --- wlan0 in client mode: DHCP replies ---
+-A INPUT -i wlan0 -p udp --sport 67 --dport 68 -j ACCEPT
+# Polite refusal for the administrator, the rest: DROP policy (no logging -
+# without xt_limit, unlimited logs would flood the in-RAM journal).
+-A INPUT -i usb0 -j REJECT --reject-with icmp-admin-prohibited
+# --- Management chain ---
+-A HD_MGMT -d 192.168.200.1 -p tcp --dport 22 -m conntrack --ctstate NEW -j ACCEPT
+-A HD_MGMT -d 192.168.200.1 -p udp --dport 53 -j ACCEPT
+-A HD_MGMT -d 192.168.200.1 -p tcp --dport 53 -j ACCEPT
+-A HD_MGMT -p icmp --icmp-type echo-request -j ACCEPT
+-A HD_MGMT -j RETURN
+# --- FORWARD (Data Plane) ---
+-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A FORWARD -m conntrack --ctstate INVALID -j DROP
+# Block DNS-over-TLS/QUIC that bypasses the local resolver
+-A FORWARD -i usb0 -p tcp --dport 853 -j REJECT --reject-with tcp-reset
+-A FORWARD -i usb0 -p udp --dport 853 -j REJECT --reject-with icmp-port-unreachable
+-A FORWARD -i wlan0 -p tcp --dport 853 -j REJECT --reject-with tcp-reset
+-A FORWARD -i wlan0 -p udp --dport 853 -j REJECT --reject-with icmp-port-unreachable
+-A FORWARD -i usb0 -s 192.168.200.0/24 -o wwan+ -j ACCEPT
+-A FORWARD -i usb0 -s 192.168.200.0/24 -o wlan0 -j ACCEPT
+-A FORWARD -i wlan0 -s 192.168.100.0/24 -o wwan+ -j ACCEPT
+# --- OUTPUT: the device itself never sends plain DNS (only DoT through stubby) ---
+-A OUTPUT ! -o lo -p udp --dport 53 -j REJECT
+-A OUTPUT ! -o lo -p tcp --dport 53 -j REJECT
+COMMIT

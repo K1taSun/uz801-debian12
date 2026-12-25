@@ -1,0 +1,22 @@
+# hardening-2026 stage 3: modules built for the running kernel (zram, BBR, xt_*).
+# Boot guard: if the previous boot did not last 180 s after loading the modules
+# (panic -> watchdog -> reboot), the modules are disabled automatically.
+[Unit]
+Description=hardening-2026: extra kernel modules (zram, BBR, xt_*) with a boot guard
+DefaultDependencies=no
+# Stop on shutdown (ExecStop clears the guard marker) - before /var is unmounted
+Conflicts=shutdown.target
+Before=shutdown.target
+After=local-fs.target netfilter-persistent.service systemd-modules-load.service
+Before=msm8916-opt.service network-pre.target
+Wants=network-pre.target
+ConditionPathExists=/var/lib/hardening-2026/kmods.enabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/hardening-2026/kmods-load.sh start
+ExecStop=/usr/local/lib/hardening-2026/kmods-load.sh stop
+
+[Install]
+WantedBy=multi-user.target

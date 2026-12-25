@@ -1,0 +1,104 @@
+#!/bin/bash
+# uz801-extras - installs tools that were removed from the small image.
+#   uz801-extras                  list of groups
+#   uz801-extras install GROUP
+#   uz801-extras remove GROUP     removes what the group installed (not the programs of other groups)
+#   uz801-extras bundle NAME SPACE_MIB PACKAGE...   (used by uz801-bundles)
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+S=/var/lib/uz801-extras
+MIN_FREE=300 # MiB
+declare -A G=(
+    [diagnostics]="bind9-dnsutils mtr-tiny traceroute tcpdump netcat-openbsd arp-scan"
+    [scanner]="nmap tshark"
+    [monitoring]="htop iftop nload bmon vnstat iperf3 speedtest-cli"
+    [gps]="gpsd-clients"
+    [comfort]="bash-completion wget"
+)
+die() { echo "ERROR: $*" >&2; exit 1; }
+installed() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1=="ii"{print $2}' | sort -u; }
+
+if [ $# -eq 0 ]; then
+    echo "Groups (uz801-extras install GROUP):"
+    for g in $(printf '%s\n' "${!G[@]}" | sort); do
+        i=""; [ ! -e "$S/$g" ] || i="  [installed]"
+        printf '  %-12s %s%s\n' "$g" "${G[$g]}" "$i"
+    done
+    for p in "$S"/*; do # bundles from the first login
+        [ -f "$p" ] && [ -z "${G[${p##*/}]:-}" ] && printf '  %-12s bundle  [installed]\n' "${p##*/}"
+    done
+    exit 0
+fi
+A=$1 N=${2:-}
+[[ "$N" =~ ^[a-z]+$ ]] || die "give a group name - list: uz801-extras"
+case "$A" in
+    bundle)
+        [[ "${3:-}" =~ ^[1-9][0-9]*$ ]] && [ $# -ge 4 ] || die "usage: uz801-extras bundle NAME SPACE_MIB PACKAGE..."
+        MIN_FREE=$3
+        PKG=("${@:4}")
+        for p in "${PKG[@]}"; do [[ "$p" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || die "invalid package name: $p"; done ;;
+    install)
+        [ -n "${G[$N]:-}" ] || die "unknown group '$N' - list: uz801-extras"
+        read -r -a PKG <<<"${G[$N]}" ;;
+    remove) ;;
+    *) die "usage: uz801-extras [install|remove] GROUP" ;;
+esac
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+mkdir -p "$S"
+T=$(mktemp -d)
+trap 'rm -rf "${T:?}"' EXIT
+
+if [ "$A" != remove ]; then
+    [ ! -e "$S/$N" ] || { echo "Group $N is already installed."; exit 0; }
+    w=$(df -Pm / | awk 'NR==2{print $4}')
+    [ "$w" -ge "$MIN_FREE" ] || die "only $w MiB free, at least $MIN_FREE MiB needed"
+    # right after boot apt may be busy with an automatic update
+    for i in {1..10}; do
+        # dpkg --configure finishes an installation interrupted e.g. by unplugging the modem
+        dpkg --configure -a && apt-get -o APT::Update::Error-Mode=any update -qq && break
+        [ "$i" -lt 10 ] || die "cannot download the package list or finish the previous installation"
+        echo "apt is busy or there is no network - retrying in 15 s"
+        sleep 15
+    done
+    installed > "$T/before"
+    # plan saved before installing: after an error or unplugging the modem "remove" still knows what was added
+    apt-get -s install --no-install-recommends "${PKG[@]}" > "$T/plan"
+    awk '$1=="Inst"{print $2}' "$T/plan" | sort -u | comm -13 "$T/before" - >> "$S/.$N.part"
+    rc=0
+    apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends "${PKG[@]}" || rc=$?
+    apt-get clean
+    installed > "$T/after"
+    comm -13 "$T/before" "$T/after" > "$T/new"
+    [ "$rc" = 0 ] || die "apt ended with code $rc; installed anyway: $(tr '\n' ' ' < "$T/new")"
+    sort -u "$T/new" "$S/.$N.part" | comm -12 - "$T/after" > "$T/group"
+    printf '%s\n' "${PKG[@]}" > "$S/.$N.want"
+    install -m 644 "$T/group" "$S/$N"
+    rm -f "${S:?}/.${N:?}.part"
+    echo "Done: group $N, new packages: $(wc -l < "$S/$N")."
+else
+    [ -e "$S/$N" ] || [ ! -e "$S/.$N.part" ] || mv "$S/.$N.part" "$S/$N"
+    [ -e "$S/$N" ] || die "group $N was not installed by uz801-extras"
+    # programs needed by another installed group stay and move to its list
+    for f in "$S"/.*.want; do
+        g=${f##*/.}; g=${g%.want}
+        [ "$g" != "$N" ] && [ -e "$S/$g" ] || continue
+        mapfile -t C < "$f"
+        apt-cache depends --recurse --installed --important "${C[@]}" | sed -n 's/^\([a-z0-9][^ :]*\).*/\1/p' \
+            | sort -u | comm -12 - "$S/$N" > "$T/shared"
+        sort -u -o "$S/$g" "$S/$g" "$T/shared"
+        comm -23 "$S/$N" "$T/shared" > "$T/rest"
+        install -m 644 "$T/rest" "$S/$N"
+    done
+    mapfile -t P < <(comm -12 "$S/$N" <(installed))
+    if [ "${#P[@]}" -gt 0 ]; then
+        # nothing outside the group's list may disappear (modem, network, SSH)
+        apt-get -s purge "${P[@]}" > "$T/simulation"
+        awk '$1=="Remv"||$1=="Purg"{print $2}' "$T/simulation" | sort -u > "$T/removed"
+        printf '%s\n' "${P[@]}" | sort -u > "$T/allowed"
+        foreign=$(comm -23 "$T/removed" "$T/allowed" | tr '\n' ' ')
+        [ -z "$foreign" ] || die "other packages depend on this group: $foreign- nothing was removed"
+        apt-get -o DPkg::Lock::Timeout=300 purge -y "${P[@]}"
+    fi
+    rm -f "${S:?}/${N:?}" "${S:?}/.${N:?}.want"
+    echo "Removed group $N."
+fi

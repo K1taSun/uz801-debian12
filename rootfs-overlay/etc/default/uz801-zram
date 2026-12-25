@@ -1,0 +1,5 @@
+# After a change: sudo systemctl restart uz801-zram
+# lz4 = less CPU load, zstd = better compression
+ALGO=lz4
+# size in % of RAM (10-150)
+PERCENT=50
